@@ -1,0 +1,62 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Who is who:
+    // - The ESP32 board signs in anonymously (Firebase.signUp with no email).
+    // - Staff and team members sign in with email + password.
+    // - Visitors do not sign in at all. They can read sensor data only.
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isDevice() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+    function isPerson() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'password';
+    }
+    function isStaff() {
+      return isPerson() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'staff';
+    }
+
+    // Newest reading. The board overwrites live/current every report.
+    match /live/{doc} {
+      allow read: if true;
+      allow write: if isDevice() || isStaff();
+    }
+
+    // Every reading the board saves: one document per record_id, with a
+    // timestamp in epoch milliseconds.
+    match /sensorHistory/{recordId} {
+      allow read: if true;
+      allow write: if isDevice() || isStaff();
+    }
+
+    // Thresholds: anyone can read them (so visitors see the same colors),
+    // only staff can change them.
+    match /settings/{doc} {
+      allow read: if true;
+      allow write: if isStaff();
+    }
+
+    // Team members
+    match /users/{uid} {
+      allow read: if isPerson();
+      allow create: if isPerson()
+                    && request.auth.uid == uid
+                    && request.resource.data.role == 'viewer';
+      allow update: if isPerson()
+                    && request.auth.uid == uid
+                    && request.resource.data.role == resource.data.role;
+      allow delete: if false;
+    }
+
+    // Team board: post as yourself, no edits or deletes
+    match /messages/{id} {
+      allow read: if isPerson();
+      allow create: if isPerson() && request.resource.data.fromUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}
